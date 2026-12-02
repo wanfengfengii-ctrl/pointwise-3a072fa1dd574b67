@@ -25,9 +25,10 @@ def initialize_store(db):
     from receipts.issuance import RECEIPT_SCHEMA
     from terminal.selections import SELECTION_SCHEMA
     from terminal.views import TERMINAL_VIEW_SCHEMA
+    from trials.orders import TRIAL_SCHEMA
 
     schemas = (LESSON_SCHEMA, CANVAS_SCHEMA, FRAME_SCHEMA, TERMINAL_VIEW_SCHEMA,
-               SELECTION_SCHEMA, RECEIPT_SCHEMA, CLOSURE_SCHEMA)
+               SELECTION_SCHEMA, RECEIPT_SCHEMA, CLOSURE_SCHEMA, TRIAL_SCHEMA)
     try:
         db.executescript('BEGIN IMMEDIATE;\n' + '\n'.join(schemas) + '\nCOMMIT;')
     except BaseException:

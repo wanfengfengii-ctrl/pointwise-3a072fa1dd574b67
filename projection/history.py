@@ -32,18 +32,23 @@ class FrameRecord:
         return {'frame_id': self.frame_id, 'course_id': self.course_id, **self.rendered.picture()}
 
 
-def store_frame(db, course_id, rendered):
+def record_frame(db, course_id, rendered):
+    """Store a fixed frame without making it the work's current frame."""
     result = db.execute(
         'INSERT INTO frames(work_id, course_id, snapshot) VALUES (?, ?, ?)',
         (rendered.work_id, course_id, json.dumps(asdict(rendered))),
     )
-    frame_id = result.lastrowid
+    return FrameRecord(result.lastrowid, course_id, rendered)
+
+
+def store_frame(db, course_id, rendered):
+    frame = record_frame(db, course_id, rendered)
     db.execute(
         '''INSERT INTO current_frames(work_id, frame_id) VALUES (?, ?)
            ON CONFLICT(work_id) DO UPDATE SET frame_id = excluded.frame_id''',
-        (rendered.work_id, frame_id),
+        (rendered.work_id, frame.frame_id),
     )
-    return FrameRecord(frame_id, course_id, rendered)
+    return frame
 
 
 def load_frame(db, frame_id):

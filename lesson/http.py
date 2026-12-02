@@ -22,6 +22,9 @@ from receipts.lookup import lookup_receipt
 from terminal.delivery import deliver_selection
 from terminal.selections import read_selection, save_offline_selection
 from terminal.views import claim_view, read_claimed_view
+from trials.orders import (
+    choose_trial, guard_arrange, guard_paint, read_trial_frame, register_trial, trial_status,
+)
 
 
 def _fields(payload, required, optional=()):
@@ -53,6 +56,9 @@ def _view(db, payload, terminal_id):
     if (work_id is None) == (frame_id is None):
         raise ValueError('provide one of work_id and frame_id')
     claim = _flag(payload, 'claim')
+    if frame_id is not None and read_trial_frame(db, frame_id) is not None and (
+            claim or _flag(payload, 'cached')):
+        raise ConflictError('a trial preview cannot be claimed')
     if _flag(payload, 'cached'):
         if claim or frame_id is None:
             raise ValueError('cached view requires a fixed frame_id without a new claim')
@@ -71,9 +77,10 @@ def _select(db, payload, terminal_id):
         return read_selection(db, selection_id, terminal_id=terminal).payload()
     _fields(payload, ('selection_id', 'frame_id', 'rect'))
     selection_id = require_identifier(payload['selection_id'], 'selection_id')
-    return save_offline_selection(
-        db, terminal, selection_id, _frame_id(payload['frame_id']), payload['rect'],
-    ).payload()
+    frame_id = _frame_id(payload['frame_id'])
+    if read_trial_frame(db, frame_id) is not None:
+        raise ConflictError('a trial preview cannot be used as a selection')
+    return save_offline_selection(db, terminal, selection_id, frame_id, payload['rect']).payload()
 
 
 def _paint(db, payload):
@@ -81,6 +88,7 @@ def _paint(db, payload):
     work_id = require_identifier(payload['work_id'], 'work_id')
     stroke_id = require_identifier(payload['stroke_id'], 'stroke_id')
     course_id = find_work_course(db, work_id)
+    guard_paint(db, work_id, stroke_id, payload['cells'], payload['layer'])
     painted = record_stroke(db, work_id, stroke_id, payload['cells'], payload['layer'])
     frame = publish_current_frame(db, course_id, work_id)
     return {**asdict(painted), 'frame_id': frame.frame_id}
@@ -90,6 +98,7 @@ def _arrange(db, payload):
     _fields(payload, ('work_id', 'cut_x', 'dx', 'dy'))
     work_id = require_identifier(payload['work_id'], 'work_id')
     course_id = find_work_course(db, work_id, original_only=True)
+    guard_arrange(db, work_id)
     arrangement = arrange_work(db, work_id, payload['cut_x'], payload['dx'], payload['dy'])
     frame = publish_current_frame(db, course_id, work_id)
     return {
@@ -115,8 +124,25 @@ def _execute(db, data, action, payload, terminal_id):
     if action == 'copy':
         _fields(payload, ('frame_id', 'demo_id'))
         demo_id = require_identifier(payload['demo_id'], 'demo_id')
-        frame = create_demo(db, _frame_id(payload['frame_id']), demo_id)
+        frame_id = _frame_id(payload['frame_id'])
+        if read_trial_frame(db, frame_id) is not None:
+            raise ConflictError('a trial preview cannot be copied')
+        frame = create_demo(db, frame_id, demo_id)
         return {'course_id': frame.course_id, 'work_id': frame.work_id, 'frame_id': frame.frame_id}
+    if action == 'trial':
+        _fields(payload, ('trial_id', 'work_id', 'stroke_id', 'layer', 'cells', 'cut_x', 'dxs'))
+        return register_trial(
+            db, require_identifier(payload['work_id'], 'work_id'),
+            require_identifier(payload['trial_id'], 'trial_id'),
+            require_identifier(payload['stroke_id'], 'stroke_id'),
+            payload['layer'], payload['cells'], payload['cut_x'], payload['dxs'],
+        )
+    if action == 'trial/status':
+        _fields(payload, ('trial_id',))
+        return trial_status(db, require_identifier(payload['trial_id'], 'trial_id'))
+    if action == 'trial/choose':
+        _fields(payload, ('trial_id', 'dx'))
+        return choose_trial(db, require_identifier(payload['trial_id'], 'trial_id'), payload['dx'])
     if action == 'deliver':
         _fields(payload, ('selection_id', 'frame_id', 'rect'))
         terminal = require_identifier(terminal_id, 'terminal_id')
@@ -139,7 +165,8 @@ def dispatch_request(db, data, action, payload, terminal_id=None):
     if not isinstance(payload, dict):
         raise ValueError('request body must be a JSON object')
     write = (
-        action in {'open', 'paint', 'arrange', 'copy', 'deliver', 'close'}
+        action in {'open', 'paint', 'arrange', 'copy', 'deliver', 'close',
+                   'trial', 'trial/choose'}
         or (action == 'select' and set(payload) != {'selection_id'})
         or (action == 'view' and payload.get('claim') is True)
     )
